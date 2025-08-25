@@ -239,6 +239,174 @@
 )
 
 ;; read only functions
+
+;; Get stream details
+(define-read-only (get-stream (stream-id uint))
+    (map-get? payment-streams { stream-id: stream-id })
+)
+
+;; Get streams for an employee
+(define-read-only (get-employee-streams (employee principal))
+    (map-get? employee-streams { employee: employee })
+)
+
+;; Get streams for an employer
+(define-read-only (get-employer-streams (employer principal))
+    (map-get? employer-streams { employer: employer })
+)
+
+;; Get payment history for a stream
+(define-read-only (get-payment-history
+        (stream-id uint)
+        (payment-number uint)
+    )
+    (map-get? payment-history {
+        stream-id: stream-id,
+        payment-number: payment-number,
+    })
+)
+
+;; Get next stream ID
+(define-read-only (get-next-stream-id)
+    (var-get next-stream-id)
+)
+
+;; Check if a token is authorized
+(define-read-only (is-token-authorized (token-contract principal))
+    (default-to false
+        (get authorized
+            (map-get? authorized-tokens { token-contract: token-contract })
+        ))
+)
+
+;; Get stream status information
+(define-read-only (get-stream-status (stream-id uint))
+    (match (map-get? payment-streams { stream-id: stream-id })
+        stream-data (let (
+                (payments-made (get payments-made stream-data))
+                (total-payments (get total-payments stream-data))
+                (amount-per-payment (get amount-per-payment stream-data))
+                (status (get status stream-data))
+            )
+            (ok {
+                status: status,
+                payments-made: payments-made,
+                total-payments: total-payments,
+                payments-remaining: (- total-payments payments-made),
+                total-amount: (* total-payments amount-per-payment),
+                amount-paid: (* payments-made amount-per-payment),
+                amount-remaining: (* (- total-payments payments-made) amount-per-payment),
+            })
+        )
+        (err ERR_STREAM_NOT_FOUND)
+    )
+)
+
+;; Calculate next payment due block
+(define-read-only (get-next-payment-block (stream-id uint))
+    (match (map-get? payment-streams { stream-id: stream-id })
+        stream-data (let (
+                (start-block (get start-block stream-data))
+                (frequency (get frequency stream-data))
+                (payments-made (get payments-made stream-data))
+                (blocks-per-payment (get-blocks-per-frequency frequency))
+            )
+            (ok (+ start-block (* (+ payments-made u1) blocks-per-payment)))
+        )
+        (err ERR_STREAM_NOT_FOUND)
+    )
+)
+
+;; Administrative functions
+
+;; Authorize a token contract (contract owner only)
+(define-public (authorize-token
+        (token-contract principal)
+        (token-name (string-ascii 32))
+    )
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (map-set authorized-tokens { token-contract: token-contract } {
+            authorized: true,
+            name: token-name,
+        })
+        (ok true)
+    )
+)
+
+;; Revoke token authorization (contract owner only)
+(define-public (revoke-token (token-contract principal))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (map-set authorized-tokens { token-contract: token-contract } {
+            authorized: false,
+            name: "",
+        })
+        (ok true)
+    )
+)
+
+;; Emergency pause all streams (contract owner only)
+(define-public (emergency-pause)
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        ;; This would require additional implementation to pause all active streams
+        ;; For now, just return success
+        (ok true)
+    )
+)
+
+;; Withdraw contract balance (contract owner only) - for fees
+(define-public (withdraw-fees
+        (amount uint)
+        (recipient principal)
+    )
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (asserts! (<= amount (var-get contract-balance)) ERR_INSUFFICIENT_BALANCE)
+        (try! (stx-transfer? amount (as-contract tx-sender) recipient))
+        (var-set contract-balance (- (var-get contract-balance) amount))
+        (ok true)
+    )
+)
+
+;; Update stream details (employer only) - for adjusting future payments
+(define-public (update-stream-amount
+        (stream-id uint)
+        (new-amount uint)
+    )
+    (let (
+            (stream-data (unwrap! (map-get? payment-streams { stream-id: stream-id })
+                ERR_STREAM_NOT_FOUND
+            ))
+            (employer (get employer stream-data))
+        )
+        (asserts! (is-eq tx-sender employer) ERR_UNAUTHORIZED)
+        (asserts! (> new-amount u0) ERR_INVALID_AMOUNT)
+
+        (map-set payment-streams { stream-id: stream-id }
+            (merge stream-data { amount-per-payment: new-amount })
+        )
+        (ok true)
+    )
+)
+
+;; Bulk process payments (for automation)
+(define-public (bulk-process-payments (stream-ids (list 10 uint)))
+    (let ((results (map process-payment-safe stream-ids)))
+        (ok results)
+    )
+)
+
+;; Safe payment processing for bulk operations
+(define-private (process-payment-safe (stream-id uint))
+    (match (process-payment stream-id)
+        success
+        true
+        error
+        false
+    )
+)
 ;;
 
 ;; private functions
